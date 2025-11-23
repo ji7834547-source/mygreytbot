@@ -1,0 +1,670 @@
+{
+  "name": "mygate-telegram-bot",
+  "version": "1.0.0",
+  "description": "Telegram Bot for MyGate Network",
+  "main": "api/bot.js",
+  "scripts": {
+    "dev": "vercel dev",
+    "start": "node api/bot.js"
+  },
+  "dependencies": {
+    "telegraf": "^4.12.2",
+    "express": "^4.18.2",
+    "node-cron": "^3.0.2"
+  },
+  "engines": {
+    "node": "18.x"
+  }
+}
+const { Telegraf } = require('telegraf');
+const express = require('express');
+const nodeCron = require('node-cron');
+
+const app = express();
+app.use(express.json());
+
+// Memory Database (Simple JavaScript Objects)
+let users = {};
+let transactions = [];
+let userCount = 0;
+
+// Database Helper Functions (Memory-based)
+function getUser(userId) {
+  const id = userId.toString();
+  if (!users[id]) {
+    users[id] = {
+      id: id,
+      name: '',
+      balance: 0,
+      earningWallet: 30,
+      referrals: 0,
+      adsWatched: 0,
+      dailyProgress: 0,
+      totalEarned: 0,
+      lastAdWatch: null,
+      createdAt: new Date(),
+      updatedAt: new Date()
+    };
+    userCount++;
+  }
+  return users[id];
+}
+
+function updateUser(userId, updateData) {
+  const id = userId.toString();
+  if (users[id]) {
+    users[id] = {
+      ...users[id],
+      ...updateData,
+      updatedAt: new Date()
+    };
+  }
+  return users[id];
+}
+
+function getTopUsers(limit = 10) {
+  return Object.values(users)
+    .sort((a, b) => b.totalEarned - a.totalEarned)
+    .slice(0, limit);
+}
+
+function addTransaction(userId, type, amount, details = {}) {
+  const transaction = {
+    id: transactions.length + 1,
+    userId: userId.toString(),
+    type,
+    amount,
+    details,
+    timestamp: new Date()
+  };
+  transactions.push(transaction);
+  return transaction.id;
+}
+
+function resetDailyProgress() {
+  Object.keys(users).forEach(userId => {
+    users[userId].dailyProgress = 0;
+    users[userId].updatedAt = new Date();
+  });
+  console.log('✅ Daily progress reset for all users');
+}
+
+// Telegram Bot
+const BOT_TOKEN = process.env.BOT_TOKEN;
+const bot = new Telegraf(BOT_TOKEN);
+
+// Start Command
+bot.start(async (ctx) => {
+  const userId = ctx.from.id;
+  const userName = ctx.from.first_name;
+  
+  let user = getUser(userId);
+  
+  // Referral System
+  const startPayload = ctx.startPayload;
+  if (startPayload && startPayload.startsWith('ref_')) {
+    const referrerId = startPayload.split('_')[1];
+    if (referrerId && referrerId != userId && users[referrerId]) {
+      const referrer = users[referrerId];
+      updateUser(referrerId, {
+        referrals: referrer.referrals + 1,
+        earningWallet: referrer.earningWallet + 100,
+        totalEarned: referrer.totalEarned + 100
+      });
+      
+      addTransaction(referrerId, 'referral', 100, {
+        referredUser: userId,
+        type: 'direct_referral'
+      });
+      
+      ctx.reply(`🎉 নতুন রেফারেল! আপনি 100 SHIB Coin পেলেন!`);
+    }
+  }
+  
+  if (user.name !== userName) {
+    updateUser(userId, { name: userName });
+    user = getUser(userId);
+  }
+  
+  const welcomeMessage = `🎉 **MyGate Network-এ স্বাগতম ${userName}!** 🎉
+
+💰 **মেইন ব্যালেন্স:** ${user.balance} SHIB Coin
+💼 **আয়ের ওয়ালেট:** ${user.earningWallet} SHIB Coin
+📊 **আজকের অ্যাড প্রোগ্রেস:** ${user.dailyProgress}/80
+👥 **রেফারেল:** ${user.referrals} জন
+👥 **টোটাল ইউজার:** ${userCount} জন
+
+নিচের মেনু থেকে অপশন সিলেক্ট করুন:`;
+
+  const keyboard = {
+    reply_markup: {
+      keyboard: [
+        ["🏠 হোম", "📋 টাস্কস"],
+        ["🏆 লিডারবোর্ড", "👤 প্রোফাইল"],
+        ["📺 বিজ্ঞাপন দেখুন", "💰 উইথড্র"],
+        ["📢 রেফার এন্ড আর্ন"]
+      ],
+      resize_keyboard: true
+    }
+  };
+
+  ctx.reply(welcomeMessage, keyboard);
+});
+
+// Home Menu
+bot.hears('🏠 হোম', async (ctx) => {
+  const userId = ctx.from.id;
+  const user = getUser(userId);
+  
+  const homeMessage = `🏠 **হোম ড্যাশবোর্ড**
+
+💰 মেইন ব্যালেন্স: ${user.balance} SHIB Coin
+💼 আয়ের ওয়ালেট: ${user.earningWallet} SHIB Coin
+📊 দৈনিক অ্যাড প্রোগ্রেস: ${user.dailyProgress}/80
+👥 টোটাল রেফারেল: ${user.referrals}
+📈 টোটাল আয়: ${user.totalEarned} SHIB Coin
+📺 অ্যাড দেখা: ${user.adsWatched} টি
+
+🎯 **আজকের টার্গেট:** ${80 - user.dailyProgress} অ্যাড বাকি`;
+
+  ctx.reply(homeMessage);
+});
+
+// Tasks Menu
+bot.hears('📋 টাস্কস', async (ctx) => {
+  const userId = ctx.from.id;
+  const user = getUser(userId);
+  
+  const tasksMessage = `📋 **টাস্কস ও আয়ের অপশন**
+
+1. 📢 **দৈনিক বিজ্ঞাপন দেখুন**
+   - প্রতি অ্যাড = 30 SHIB Coin
+   - আজকের প্রোগ্রেস: ${user.dailyProgress}/80
+   - আজকের আয়: ${user.dailyProgress * 30} SHIB
+   
+2. 👥 **বন্ধুদের রেফার করুন**
+   - প্রতি রেফারেল = 100 SHIB Coin
+   - আপনার রেফারেল: ${user.referrals} জন
+   - রেফারেল আয়: ${user.referrals * 100} SHIB
+   - রেফারেল লিংক: https://t.me/${ctx.botInfo.username}?start=ref_${ctx.from.id}
+
+3. 💰 **উইথড্র করুন**
+   - মিনিমাম: 50 SHIB Coin
+   - মেথড: OxaPay Wallet
+   - আপনার ব্যালেন্স: ${user.balance + user.earningWallet} SHIB`;
+
+  ctx.reply(tasksMessage);
+});
+
+// Leaderboard
+bot.hears('🏆 লিডারবোর্ড', async (ctx) => {
+  const topUsers = getTopUsers(5);
+  
+  let leaderboardMessage = `🏆 **টপ আর্নার্স**\n\n`;
+  
+  topUsers.forEach((user, index) => {
+    leaderboardMessage += `#${index + 1} ${user.name || 'User'} - ${user.totalEarned} SHIB\n`;
+  });
+  
+  leaderboardMessage += `\n🔥 **টপ রেফারার্স**\n\n`;
+  
+  const topReferrers = Object.values(users)
+    .sort((a, b) => b.referrals - a.referrals)
+    .slice(0, 3);
+  
+  topReferrers.forEach((user, index) => {
+    leaderboardMessage += `#${index + 1} ${user.name || 'User'} - ${user.referrals} জন\n`;
+  });
+
+  leaderboardMessage += `\n📊 **টোটাল ইউজার:** ${userCount} জন`;
+
+  ctx.reply(leaderboardMessage);
+});
+
+// Profile
+bot.hears('👤 প্রোফাইল', async (ctx) => {
+  const userId = ctx.from.id;
+  const user = getUser(userId);
+  
+  const profileMessage = `👤 **আপনার প্রোফাইল**
+
+📛 নাম: ${user.name}
+💰 ব্যালেন্স: ${user.balance} SHIB Coin
+💼 আয়ের ওয়ালেট: ${user.earningWallet} SHIB Coin
+👥 রেফারেল: ${user.referrals} জন
+📺 অ্যাড দেখা: ${user.adsWatched} টি
+📈 টোটাল আয়: ${user.totalEarned} SHIB Coin
+📊 আজকের প্রোগ্রেস: ${user.dailyProgress}/80
+
+🆔 ইউজার আইডি: ${userId}
+📅 জয়েন তারিখ: ${user.createdAt.toLocaleDateString('bn-BD')}`;
+
+  ctx.reply(profileMessage);
+});
+
+// Ads Menu
+bot.hears('📺 বিজ্ঞাপন দেখুন', (ctx) => {
+  const adMenuMessage = `📺 **বিজ্ঞাপন নেটওয়ার্ক সিলেক্ট করুন**
+
+নিচের লিংক থেকে Ad Network সিলেক্ট করুন এবং বিজ্ঞাপন দেখুন:
+
+🌐 **Ad Website:** 
+${process.env.VERCEL_URL || 'https://your-project.vercel.app'}/ads
+
+📝 **ভেরিফিকেশন সিস্টেম:**
+1. উপরের লিংকে ক্লিক করুন
+2. যেকোনো একটি Ad Network সিলেক্ট করুন
+3. বিজ্ঞাপন দেখুন
+4. ভেরিফিকেশন কোড পাবেন
+5. বটে কোডটি সেন্ড করুন
+
+ফরম্যাট: /verify_আপনারকোড
+
+💰 **প্রতি অ্যাড = 30 SHIB Coin**`;
+
+  ctx.reply(adMenuMessage, {
+    parse_mode: 'Markdown',
+    disable_web_page_preview: false
+  });
+});
+
+// Verification System
+bot.hears(/^\/verify_/, async (ctx) => {
+  const userId = ctx.from.id;
+  const user = getUser(userId);
+  const code = ctx.message.text.replace('/verify_', '');
+  
+  if (code && code.length >= 6) {
+    const now = new Date();
+    if (user.lastAdWatch) {
+      const lastWatch = new Date(user.lastAdWatch);
+      const diffMinutes = (now - lastWatch) / (1000 * 60);
+      if (diffMinutes < 2) {
+        const remainingTime = Math.ceil(2 - diffMinutes);
+        return ctx.reply(`⏳ পরবর্তী অ্যাড দেখতে ${remainingTime} মিনিট অপেক্ষা করুন!`);
+      }
+    }
+    
+    if (user.dailyProgress >= 80) {
+      return ctx.reply('⚠️ আপনি আজকের ৮০টি অ্যাড দেখেছেন। আগামীকাল আবার চেষ্টা করুন!');
+    }
+    
+    updateUser(userId, {
+      earningWallet: user.earningWallet + 30,
+      adsWatched: user.adsWatched + 1,
+      dailyProgress: user.dailyProgress + 1,
+      totalEarned: user.totalEarned + 30,
+      lastAdWatch: now
+    });
+    
+    addTransaction(userId, 'ad_watch', 30, {
+      adNetwork: code.substring(0, 3),
+      verificationCode: code
+    });
+    
+    const successMessage = `✅ **অ্যাড ভেরিফাইড সফলভাবে!**
+
+💰 **পাওনা:** 30 SHIB Coin
+📊 **আজকের প্রোগ্রেস:** ${user.dailyProgress + 1}/80
+💼 **আয়ের ওয়ালেট:** ${user.earningWallet + 30} SHIB Coin
+
+🎯 পরবর্তী অ্যাড ২ মিনিট পর দেখতে পারবেন!`;
+    
+    ctx.reply(successMessage);
+  } else {
+    ctx.reply('❌ ইনভ্যালিড ভেরিফিকেশন কোড! সঠিক কোড দিন।');
+  }
+});
+
+// Referral System
+bot.hears('📢 রেফার এন্ড আর্ন', async (ctx) => {
+  const user = getUser(ctx.from.id);
+  
+  const refMessage = `📢 **বন্ধুদের রেফার করুন এবং আয় করুন!**
+
+🔗 **আপনার রেফারেল লিংক:**
+https://t.me/${ctx.botInfo.username}?start=ref_${ctx.from.id}
+
+💰 **রেফারেল বোনাস:**
+• প্রতি রেফারেল = 100 SHIB Coin
+• আপনার বন্ধুও পাবে 30 SHIB Bonus
+
+📊 **আপনার রেফারেল:** ${user.referrals} জন
+💵 **রেফারেল আয়:** ${user.referrals * 100} SHIB Coin
+
+📣 **লিংকটি শেয়ার করুন এবং বেশি আয় করুন!**`;
+
+  ctx.reply(refMessage);
+});
+
+// Withdraw Menu
+bot.hears('💰 উইথড্র', async (ctx) => {
+  const user = getUser(ctx.from.id);
+  const totalBalance = user.balance + user.earningWallet;
+  
+  const withdrawMessage = `💰 **উইথড্র রিকোয়েস্ট**
+
+💳 মেথড: OxaPay Wallet
+💰 মিনিমাম আমাউন্ট: 50 SHIB Coin
+💼 আপনার মোট ব্যালেন্স: ${totalBalance} SHIB Coin
+
+📝 **উইথড্র করতে:**
+1. আপনার অ্যাকাউন্টে কমপক্ষে 50 SHIB Coin থাকতে হবে
+2. OxaPay ওয়ালেট আইডি দিতে হবে
+3. 24-48 ঘন্টার মধ্যে পেমেন্ট
+
+${totalBalance >= 50 ? '✅ আপনি উইথড্র করতে পারবেন!' : '❌ মিনিমাম ব্যালেন্স না থাকায় উইথড্র করতে পারবেন না!'}
+
+উইথড্র করতে এই ফরম্যাটে মেসেজ দিন:
+/withdraw_oxapay123456`;
+
+  ctx.reply(withdrawMessage);
+});
+
+// Withdraw Command
+bot.hears(/^\/withdraw_/, async (ctx) => {
+  const userId = ctx.from.id;
+  const user = getUser(userId);
+  const walletId = ctx.message.text.replace('/withdraw_', '');
+  const totalBalance = user.balance + user.earningWallet;
+  
+  if (totalBalance < 50) {
+    return ctx.reply('❌ উইথড্র করতে কমপক্ষে 50 SHIB Coin প্রয়োজন!');
+  }
+  
+  if (walletId.length < 5) {
+    return ctx.reply('❌ ভ্যালিড OxaPay ওয়ালেট আইডি দিন!');
+  }
+  
+  updateUser(userId, {
+    balance: 0,
+    earningWallet: 0
+  });
+  
+  addTransaction(userId, 'withdrawal', totalBalance, {
+    walletId: walletId,
+    status: 'pending'
+  });
+  
+  ctx.reply(`✅ **উইথড্র রিকোয়েস্ট সাবমিটেড!**
+
+💳 ওয়ালেট: ${walletId}
+💰 আমাউন্ট: ${totalBalance} SHIB Coin
+⏰ এস্টিমেটেড টাইম: 24-48 ঘন্টা
+
+আপনার ব্যালেন্স রিসেট করা হয়েছে। নতুন করে আয় করুন!`);
+});
+
+// Ads Page
+app.get('/ads', (req, res) => {
+  res.send(`
+<!DOCTYPE html>
+<html>
+<head>
+    <title>MyGate Network - Ads</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 20px;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+        }
+        .ad-container {
+            background: white;
+            color: black;
+            padding: 20px;
+            margin: 15px 0;
+            border-radius: 15px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.2);
+            text-align: center;
+        }
+        .ad-button {
+            background: linear-gradient(45deg, #FF6B6B, #4ECDC4);
+            color: white;
+            padding: 15px 30px;
+            border: none;
+            border-radius: 25px;
+            font-size: 16px;
+            cursor: pointer;
+            margin: 10px;
+            transition: transform 0.3s;
+        }
+        .ad-button:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 5px 15px rgba(0,0,0,0.3);
+        }
+        .verification-code {
+            background: #f8f9fa;
+            padding: 15px;
+            border-radius: 10px;
+            margin: 20px 0;
+            border-left: 4px solid #28a745;
+        }
+        h1, h2, h3 {
+            text-align: center;
+        }
+    </style>
+</head>
+<body>
+    <h1>📺 MyGate Network Ads</h1>
+    <p style="text-align: center;">বিজ্ঞাপন দেখুন এবং SHIB Coin আয় করুন!</p>
+    
+    <!-- TMA Ad Network -->
+    <div class="ad-container">
+        <h3>🎯 TMA Video Ads</h3>
+        <p>ভিডিও অ্যাড দেখে 30 SHIB Coin আয় করুন</p>
+        
+        <script>
+        window.initCdTma = window.initCdTma || function() {
+            (window.initCdTma = window.initCdTma || []).push(arguments);
+        };
+        </script>
+        <script async src="https://telegram.org/js/tma.js"></script>
+        
+        <button class="ad-button" onclick="playTMAAd()">
+            📺 TMA Ads দেখুন (30 SHIB)
+        </button>
+        
+        <div id="tma-result" style="margin-top: 15px;"></div>
+    </div>
+
+    <!-- Monetag Ad Network -->
+    <div class="ad-container">
+        <h3>💰 Monetag Popunder Ads</h3>
+        <p>পপআন্ডার অ্যাড দেখে 30 SHIB Coin আয় করুন</p>
+        
+        <button class="ad-button" onclick="showMonetagAd()">
+            💰 Monetag অ্যাড দেখুন (30 SHIB)
+        </button>
+        
+        <div id="monetag-result" style="margin-top: 15px;"></div>
+    </div>
+
+    <!-- Adsterra Ad Network -->
+    <div class="ad-container">
+        <h3>🔥 Adsterra Banner Ads</h3>
+        <p>ব্যানার অ্যাড দেখে 30 SHIB Coin আয় করুন</p>
+        
+        <div id="adsterra-ad">
+            <script async="async" data-cfasync="false" 
+                src="//pl27787030.effectivegatecpm.com/a7ada5363b5abd90658cce37f262ed34/invoke.js"></script>
+            <div id="container-a7ada5363b5abd90658cce37f262ed34"></div>
+        </div>
+        
+        <button class="ad-button" onclick="verifyAdsterraAd()" style="margin-top: 15px;">
+            ✅ Adsterra অ্যাড ভেরিফাই করুন
+        </button>
+        
+        <div id="adsterra-result" style="margin-top: 15px;"></div>
+    </div>
+
+    <!-- Instructions -->
+    <div class="ad-container">
+        <h3>📝 ভেরিফিকেশন নির্দেশিকা</h3>
+        <div class="verification-code">
+            <p><strong>বিজ্ঞাপন দেখার পর:</strong></p>
+            <p>1. উপরের যেকোনো একটি অ্যাড দেখুন</p>
+            <p>2. ভেরিফিকেশন কোড পাবেন</p>
+            <p>3. Telegram বটে এই ফরম্যাটে মেসেজ দিন:</p>
+            <code style="background: #e9ecef; padding: 8px; border-radius: 5px; display: block; margin: 10px 0;">
+                /verify_আপনারকোড
+            </code>
+            <p><strong>উদাহরণ:</strong> /verify_TMA123ABC</p>
+        </div>
+    </div>
+
+    <script>
+    function playTMAAd() {
+        const resultDiv = document.getElementById('tma-result');
+        resultDiv.innerHTML = '<p style="color: blue;">🔄 TMA Ad লোড হচ্ছে...</p>';
+        
+        window.initCdTma?.({ id: '393479' })
+            .then(show => {
+                return show();
+            })
+            .then(() => {
+                const code = 'TMA' + Math.random().toString(36).substr(2, 6).toUpperCase();
+                resultDiv.innerHTML = \`
+                    <div style="background: #d4edda; color: #155724; padding: 15px; border-radius: 10px;">
+                        <h4>✅ অ্যাড সম্পূর্ণ!</h4>
+                        <p>আপনি 30 SHIB Coin পেলেন!</p>
+                        <p><strong>ভেরিফিকেশন কোড:</strong> \${code}</p>
+                        <p>Telegram বটে এই কোড পাঠান:</p>
+                        <code style="background: #155724; color: white; padding: 5px 10px; border-radius: 5px;">
+                            /verify_\${code}
+                        </code>
+                    </div>
+                \`;
+            })
+            .catch(error => {
+                console.error('TMA Ad error:', error);
+                resultDiv.innerHTML = '<p style="color: red;">❌ অ্যাড লোড করতে সমস্যা। পরে আবার চেষ্টা করুন。</</p>';
+            });
+    }
+
+    function showMonetagAd() {
+        const resultDiv = document.getElementById('monetag-result');
+        resultDiv.innerHTML = '<p style="color: blue;">🔄 Monetag Ad লোড হচ্ছে...</p>';
+        
+        const script = document.createElement('script');
+        script.src = '//libtl.com/sdk.js';
+        script.setAttribute('data-zone', '10155343');
+        script.setAttribute('data-sdk', 'show_10155343');
+        document.head.appendChild(script);
+        
+        setTimeout(() => {
+            try {
+                if (typeof show_10155343 === 'function') {
+                    show_10155343();
+                    const code = 'MON' + Math.random().toString(36).substr(2, 6).toUpperCase();
+                    resultDiv.innerHTML = \`
+                        <div style="background: #d4edda; color: #155724; padding: 15px; border-radius: 10px;">
+                            <h4>✅ Monetag অ্যাড সম্পূর্ণ!</h4>
+                            <p>আপনি 30 SHIB Coin পেলেন!</p>
+                            <p><strong>ভেরিফিকেশন কোড:</strong> \${code}</p>
+                            <p>Telegram বটে এই কোড পাঠান:</p>
+                            <code style="background: #155724; color: white; padding: 5px 10px; border-radius: 5px;">
+                                /verify_\${code}
+                            </code>
+                        </div>
+                    \`;
+                } else {
+                    throw new Error('Monetag SDK not loaded');
+                }
+            } catch (error) {
+                resultDiv.innerHTML = '<p style="color: red;">❌ Monetag Ad লোড করতে সমস্যা। পরে আবার চেষ্টা করুন。</</p>';
+            }
+        }, 2000);
+    }
+
+    function verifyAdsterraAd() {
+        const resultDiv = document.getElementById('adsterra-result');
+        const code = 'ADS' + Math.random().toString(36).substr(2, 6).toUpperCase();
+        
+        resultDiv.innerHTML = \`
+            <div style="background: #fff3cd; color: #856404; padding: 15px; border-radius: 10px;">
+                <h4>🔍 Adsterra অ্যাড ভেরিফিকেশন</h4>
+                <p>আপনি Adsterra অ্যাড দেখেছেন?</p>
+                <p><strong>ভেরিফিকেশন কোড:</strong> \${code}</p>
+                <p>বটে এই কোড পাঠান:</p>
+                <code style="background: #856404; color: white; padding: 5px 10px; border-radius: 5px;">
+                    /verify_\${code}
+                </code>
+                <p style="margin-top: 10px; font-size: 12px; color: #666;">
+                    ⚠️ শুধুমাত্র সত্যিকারের অ্যাড ভিউর জন্য ভেরিফাই করুন
+                </p>
+            </div>
+        \`;
+    }
+    </script>
+</body>
+</html>
+  `);
+});
+
+// Daily Progress Reset (Midnight)
+nodeCron.schedule('0 0 * * *', async () => {
+  console.log('🕛 Resetting daily progress for all users...');
+  resetDailyProgress();
+});
+
+// Vercel API Route
+module.exports = async (req, res) => {
+  if (req.method === 'POST') {
+    try {
+      await bot.handleUpdate(req.body);
+      res.status(200).send('OK');
+    } catch (error) {
+      console.error('Error handling update:', error);
+      res.status(500).send('Error');
+    }
+  } else {
+    res.status(200).send('Telegram Bot is running!');
+  }
+};
+
+// Webhook Setup
+app.post('/webhook', (req, res) => {
+  bot.handleUpdate(req.body);
+  res.sendStatus(200);
+});
+
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, () => {
+  console.log(\`🚀 Server running on port \${PORT}\`);
+});
+
+// Start Bot
+bot.launch().then(() => {
+  console.log('✅ Bot started successfully!');
+});
+
+process.once('SIGINT', () => bot.stop('SIGINT'));
+process.once('SIGTERM', () => bot.stop('SIGTERM'));
+{
+  "version": 2,
+  "builds": [
+    {
+      "src": "api/bot.js",
+      "use": "@vercel/node"
+    }
+  ],
+  "routes": [
+    {
+      "src": "/webhook",
+      "dest": "/api/bot.js",
+      "methods": ["POST"]
+    },
+    {
+      "src": "/ads",
+      "dest": "/api/bot.js"
+    },
+    {
+      "src": "/(.*)",
+      "dest": "/api/bot.js"
+    }
+  ]
+}
